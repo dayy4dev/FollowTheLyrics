@@ -629,22 +629,33 @@ class Overlay(QWidget):
         self._layout_cache[key] = res
         return res
 
+    def row_has_romaji(self, row, line):
+        if not self.show_romaji(line):
+            return False
+        spans = line.romaji_spans or ()
+        for word, _wx, _ww, cstart in row:
+            word_end = cstart + len(word)
+            if any(s < word_end and e > cstart for s, e, _ in spans):
+                return True
+        return False
+
     def block_size(self, line, maxw):
         font = self.main_font()
         rows, lh, _ = self.wrap_text(line.text, font, maxw)
         ruby_h = self.romaji_height(line)
         w = max(rw for _, rw in rows)
-        if ruby_h:
-            rfont = self.romaji_font()
-            for row, _ in rows:
+        h = self.label_height() if line.singer else 0.0
+        rfont = self.romaji_font() if ruby_h else None
+        for row, _ in rows:
+            has_ruby = False
+            if rfont is not None:
                 items = self.ruby_items(row, 0.0, font, rfont, line)
                 if items:
+                    has_ruby = True
                     left = min(rx for _, rx, *_ in items)
                     right = max(rx + rw for _, rx, rw, *_ in items)
                     w = max(w, right - min(0.0, left))
-        h = (lh + ruby_h) * len(rows) + (
-            self.label_height() if line.singer else 0
-        )
+            h += lh + (ruby_h if has_ruby else 0.0)
         if self.show_translation(line):
             _, tfm, texts = self.translation_rows(line, maxw)
             w = max(w, *(tfm.horizontalAdvance(text) for text in texts))
@@ -1573,7 +1584,10 @@ class Overlay(QWidget):
         rows, lh, ascent = self.wrap_text(line.text, font, pl.maxw)
         label_h = self.label_height() if line.singer else 0
         ruby_h = self.romaji_height(line)
-        step_lh = lh + ruby_h
+        row_steps = [
+            lh + (ruby_h if self.row_has_romaji(row, line) else 0.0)
+            for row, _ in rows
+        ]
         trans_h = 0.0
         tr_gap = self.translation_gap()
         if self.show_translation(line):
@@ -1583,7 +1597,9 @@ class Overlay(QWidget):
         hero, scales = (
             self.row_scales(line, rows) if stack else (-1, [1.0] * len(rows))
         )
-        rows_h = step_lh * sum(scales)
+        rows_h = sum(
+            step * sc for step, sc in zip(row_steps, scales, strict=True)
+        )
         h = rows_h + label_h + trans_h
         style = self.cfg["style"]
         align = pl.align
@@ -1611,7 +1627,7 @@ class Overlay(QWidget):
         last_row_end = (0.0, 0.0)
         if current and self.cfg.get("mode") == "typewriter":
             last_row_end = self.draw_typed(
-                p, line, rows, step_lh, ascent, font, align, pos, pl.chorus
+                p, line, rows, row_steps, ascent, font, align, pos, pl.chorus
             )
         else:
             timed = current and bool(line.chars)
@@ -1791,7 +1807,7 @@ class Overlay(QWidget):
                     )
                 p.restore()
                 last_row_end = ((x0 + roww) * rs, row_top + ascent * rs)
-                row_top += step_lh * rs
+                row_top += row_steps[r] * rs
 
         if line.adlib and current:
             ad_t = line.adlib_time if line.adlib_time is not None else line.time
@@ -1844,16 +1860,20 @@ class Overlay(QWidget):
                     shadow=tr_shadow,
                 )
 
-    def draw_typed(self, p, line, rows, lh, ascent, font, align, pos, chorus):
+    def draw_typed(
+        self, p, line, rows, row_steps, ascent, font, align, pos, chorus
+    ):
         idx = self.cur["idx"] if self.cur else len(self.times)
         times = self.typed_times(line, idx)
         fm = QFontMetricsF(font)
         glow = self.base_glow() + (0.25 if chorus else 0)
         cursor = None
         last_row_end = (0.0, 0.0)
+        row_top = 0.0
         for r, (row, roww) in enumerate(rows):
             x0 = {"left": 0, "right": -roww}.get(align, -roww / 2)
-            base_y = r * lh + ascent
+            base_y = row_top + ascent
+            row_top += row_steps[r]
             if cursor is None:
                 cursor = (x0, base_y)
             brush = self.fill_brush(x0, roww, chorus)

@@ -281,3 +281,17 @@ def test_draw_text_fx_respects_shadow_glow_and_outline_settings(make_overlay):
 
     arr = effects.image_rows(img)[:, : 300 * 4].reshape(120, 300, 4)
     assert int(arr[:, :, 3].max()) > 0
+
+
+def test_block_size_only_adds_ruby_height_for_rows_with_romaji(make_overlay):
+    o = make_overlay(romaji=True, translation=False)
+    text = "Good bye boogie dance 小粋なサヨナラ"
+    line = model.Line(1.0, text, romaji_spans=romaji.romaji_spans(text))
+    rows, lh, _ = o.wrap_text(text, o.main_font(), 140)
+    ruby_h = o.romaji_height(line)
+    ruby_rows = sum(1 for row, _ in rows if o.row_has_romaji(row, line))
+
+    assert len(rows) > 1
+    assert ruby_rows < len(rows)
+    _, total_h = o.block_size(line, 140)
+    assert total_h == pytest.approx(lh * len(rows) + ruby_h * ruby_rows)
