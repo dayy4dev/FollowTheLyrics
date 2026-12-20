@@ -91,3 +91,62 @@ def test_save_then_load_round_trips(config_path):
 )
 def test_app_label(app_id, label):
     assert settings.app_label(app_id) == label
+
+
+def test_load_config_validates_translation_lang(config_path):
+    config_path.write_text(
+        json.dumps({"translation_lang": "id"}), encoding="utf-8"
+    )
+    assert settings.load_config()["translation_lang"] == "id"
+
+    config_path.write_text(
+        json.dumps({"translation_lang": "xx"}), encoding="utf-8"
+    )
+    assert settings.load_config()["translation_lang"] == "auto"
+
+
+def test_load_config_validates_appearance_settings(config_path):
+    config_path.write_text(
+        json.dumps(
+            {
+                "shadow_enabled": "no",
+                "shadow_opacity": 9.0,
+                "shadow_blur": -1.0,
+                "shadow_offset_x": 99,
+                "shadow_offset_y": -99,
+                "shadow_color": "#1122aa",
+                "outline_width": 10.0,
+                "outline_color": "invalid",
+                "romaji_scale": 0.05,
+                "romaji_gap": 40,
+                "translation_opacity": 0.01,
+                "card_blur": "yes",
+                "card_blur_radius": 99,
+                "card_opacity": 0.1,
+                "card_frost": 2.0,
+                "card_duration": 99.0,
+                "card_always": "yes",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = settings.load_config()
+
+    assert cfg["shadow_enabled"] is True
+    assert cfg["shadow_opacity"] == 1.0
+    assert cfg["shadow_blur"] == 0.0
+    assert cfg["shadow_offset_x"] == 16
+    assert cfg["shadow_offset_y"] == -16
+    assert cfg["shadow_color"] == "#1122AA"
+    assert cfg["outline_width"] == 4.0
+    assert cfg["outline_color"] == "#000000"
+    assert cfg["romaji_scale"] == 0.2
+    assert cfg["romaji_gap"] == 16
+    assert cfg["translation_opacity"] == 0.2
+    assert cfg["card_blur"] is True
+    assert cfg["card_blur_radius"] == 32
+    assert cfg["card_opacity"] == 0.35
+    assert cfg["card_frost"] == 0.4
+    assert cfg["card_duration"] == 15.0
+    assert cfg["card_always"] is False

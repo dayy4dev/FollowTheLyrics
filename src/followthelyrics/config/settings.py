@@ -90,6 +90,16 @@ LYRIC_SOURCES = {
     "lrclib": "LRCLIB",
     "netease": "NetEase",
 }
+TRANSLATION_TARGETS = {
+    "auto": "Suivre la langue de l'appli",
+    "id": "Bahasa Indonesia",
+    "en": "English",
+    "fr": "Français",
+    "es": "Español",
+    "zh-CN": "中文",
+    "ru": "Русский",
+    "ja": "日本語",
+}
 
 
 def app_label(app_id: str) -> str:
@@ -151,6 +161,37 @@ DEFAULTS: dict[str, Any] = {
     "scale": 1.0,
     "offset": 0.0,
     "translation": False,
+    "translation_lang": "auto",
+    "romaji": False,
+    "shadow_enabled": True,
+    "shadow_opacity": 0.7,
+    "shadow_blur": 0.6,
+    "shadow_offset_x": 0,
+    "shadow_offset_y": 1,
+    "shadow_color": "#000000",
+    "glow_enabled": True,
+    "glow_intensity": 0.8,
+    "outline_enabled": False,
+    "outline_width": 1.5,
+    "outline_color": "#000000",
+    "romaji_scale": 0.32,
+    "romaji_gap": 1,
+    "romaji_opacity": 0.8,
+    "romaji_italic": False,
+    "romaji_color": "#FFFFFF",
+    "romaji_shadow": True,
+    "translation_scale": 0.5,
+    "translation_gap": 2,
+    "translation_opacity": 0.82,
+    "translation_italic": True,
+    "translation_color": "#FFFFFF",
+    "translation_shadow": True,
+    "card_blur": True,
+    "card_blur_radius": 18,
+    "card_opacity": 0.78,
+    "card_frost": 0.1,
+    "card_duration": 5.0,
+    "card_always": False,
     "lang": "en",
     "liriqo": True,
     "lyrics_source": "auto",
@@ -172,6 +213,50 @@ DEFAULTS: dict[str, Any] = {
     "home_progress_style": "smooth",
     "home_progress_time": "elapsed",
 }
+
+
+APPEARANCE_KEYS = (
+    "shadow_enabled",
+    "shadow_opacity",
+    "shadow_blur",
+    "shadow_offset_x",
+    "shadow_offset_y",
+    "shadow_color",
+    "glow_enabled",
+    "glow_intensity",
+    "outline_enabled",
+    "outline_width",
+    "outline_color",
+    "romaji_scale",
+    "romaji_gap",
+    "romaji_opacity",
+    "romaji_italic",
+    "romaji_color",
+    "romaji_shadow",
+    "translation_scale",
+    "translation_gap",
+    "translation_opacity",
+    "translation_italic",
+    "translation_color",
+    "translation_shadow",
+    "card_blur",
+    "card_blur_radius",
+    "card_opacity",
+    "card_frost",
+    "card_duration",
+    "card_always",
+)
+
+
+def _valid_hex_color(value: object, fallback: str) -> str:
+    if (
+        isinstance(value, str)
+        and len(value) == 7
+        and value[0] == "#"
+        and all(c in "0123456789abcdefABCDEF" for c in value[1:])
+    ):
+        return value.upper()
+    return fallback
 
 
 def load_config():
@@ -196,6 +281,7 @@ def load_config():
         ("position", POSITIONS),
         ("color", COLORS),
         ("style", STYLES),
+        ("translation_lang", TRANSLATION_TARGETS),
         ("title_drop", TITLE_DROP),
         ("home_visualizer", HOME_VISUALIZER_MODES),
         ("home_visualizer_speed", HOME_VISUALIZER_SPEEDS),
@@ -209,6 +295,56 @@ def load_config():
         cfg["offset"] = float(cfg["offset"])
     except (TypeError, ValueError):
         cfg["scale"], cfg["offset"] = 1.0, 0.0
+    if not isinstance(cfg.get("romaji"), bool):
+        cfg["romaji"] = False
+    for key in (
+        "shadow_enabled",
+        "glow_enabled",
+        "outline_enabled",
+        "romaji_italic",
+        "romaji_shadow",
+        "translation_italic",
+        "translation_shadow",
+        "card_blur",
+        "card_always",
+    ):
+        if not isinstance(cfg.get(key), bool):
+            cfg[key] = DEFAULTS[key]
+    for key, low, high in (
+        ("shadow_opacity", 0.0, 1.0),
+        ("shadow_blur", 0.0, 2.0),
+        ("glow_intensity", 0.0, 2.0),
+        ("outline_width", 0.5, 4.0),
+        ("romaji_scale", 0.2, 0.6),
+        ("romaji_opacity", 0.2, 1.0),
+        ("translation_scale", 0.3, 0.8),
+        ("translation_opacity", 0.2, 1.0),
+        ("card_opacity", 0.35, 1.0),
+        ("card_frost", 0.0, 0.4),
+        ("card_duration", 2.0, 15.0),
+    ):
+        try:
+            cfg[key] = min(high, max(low, float(cfg[key])))
+        except (TypeError, ValueError):
+            cfg[key] = DEFAULTS[key]
+    for key, low, high in (
+        ("shadow_offset_x", -16, 16),
+        ("shadow_offset_y", -16, 16),
+        ("romaji_gap", -6, 16),
+        ("translation_gap", -4, 24),
+        ("card_blur_radius", 0, 32),
+    ):
+        try:
+            cfg[key] = min(high, max(low, round(float(cfg[key]))))
+        except (TypeError, ValueError):
+            cfg[key] = DEFAULTS[key]
+    for key in (
+        "shadow_color",
+        "outline_color",
+        "romaji_color",
+        "translation_color",
+    ):
+        cfg[key] = _valid_hex_color(cfg.get(key), DEFAULTS[key])
     if not isinstance(cfg.get("modern_ui"), bool):
         cfg["modern_ui"] = False
     if not isinstance(cfg.get("screen"), str):

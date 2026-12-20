@@ -63,3 +63,13 @@ def test_save_leaves_no_temporary_file(isolated_cache):
 
     assert [p.suffix for p in isolated_cache.iterdir()] == [".json"]
     assert not any(p.name.startswith(".tmp-") for p in isolated_cache.iterdir())
+
+
+def test_translation_lang_metadata_round_trips_and_defaults_empty(
+    isolated_cache,
+):
+    cache.cache_save("Old", "Artist", 0, [model.Line(0.0, "x")])
+    assert cache.cache_translation_lang("Old", "Artist") == ""
+
+    cache.cache_save("New", "Artist", 0, [model.Line(0.0, "x")], tr_lang="id")
+    assert cache.cache_translation_lang("New", "Artist") == "id"

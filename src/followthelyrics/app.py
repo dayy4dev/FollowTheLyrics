@@ -110,6 +110,7 @@ class App:
             self.cfg.get("sites_other", False),
             self.cfg.get("liriqo", True),
             self.cfg.get("translation", False),
+            self.cfg.get("translation_lang", "auto"),
         )
         self.worker.lyrics_source = self.cfg.get("lyrics_source", "auto")
         self.worker.sources.connect(self.w_sources)
@@ -621,6 +622,8 @@ class App:
         self.cfg[key] = value
         settings.save_config(self.cfg)
         o = self.overlay
+        if key == "romaji" and value:
+            o.ensure_romaji()
         if key in ("scale", "screen"):
             o.apply_geometry()
         elif key in (
@@ -628,13 +631,27 @@ class App:
             "position",
             "font",
             "translation",
+            "romaji",
             "stack",
             "card",
+            "romaji_scale",
+            "romaji_gap",
+            "romaji_italic",
+            "translation_scale",
+            "translation_gap",
+            "translation_italic",
         ):
             o.reset_layout()
+        elif key in settings.APPEARANCE_KEYS:
+            o.force_paint = True
+            o.update()
         if key == "translation":
             self.worker.translate = bool(value)
             if value:
+                self.worker.retranslate()
+        elif key == "translation_lang":
+            self.worker.translate_lang = value
+            if self.worker.translate:
                 self.worker.retranslate()
         elif key == "liriqo":
             self.worker.upgrade = bool(value)

@@ -12,6 +12,10 @@ class Line:
     adlib: str = ""
     adlib_time: float | None = None
     translation: str = ""
+    romaji: str = ""
+    romaji_spans: list[tuple[int, int, str]] | None = field(
+        default=None, repr=False
+    )
     title_span: tuple[int, int] | None = None
     title_drop: bool = False
     word_meta: dict[int, tuple[float, float, float]] | None = field(

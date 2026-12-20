@@ -63,8 +63,22 @@ def cache_is_final(title: str, artist: str) -> bool:
         return False
 
 
+def cache_translation_lang(title: str, artist: str) -> str:
+    try:
+        with open(_cache_path(title, artist), encoding="utf-8") as f:
+            value = json.load(f).get("tr_lang", "")
+            return value if isinstance(value, str) else ""
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
 def cache_save(
-    title: str, artist: str, duration: float, lines, final: bool = False
+    title: str,
+    artist: str,
+    duration: float,
+    lines,
+    final: bool = False,
+    tr_lang: str = "",
 ):
     try:
         os.makedirs(CACHE_DIR, exist_ok=True)
@@ -92,6 +106,7 @@ def cache_save(
                 "duration": duration,
                 "saved": time.time(),
                 "final": final,
+                "tr_lang": tr_lang,
                 "lines": data,
             },
             indent=None,

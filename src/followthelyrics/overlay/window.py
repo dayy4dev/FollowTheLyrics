@@ -33,6 +33,7 @@ from followthelyrics.config import settings
 from followthelyrics.lyrics import analysis
 from followthelyrics.lyrics import model
 from followthelyrics.lyrics import parsing
+from followthelyrics.lyrics import romaji
 from followthelyrics.overlay import animation
 from followthelyrics.overlay import clock as playback_clock
 from followthelyrics.overlay import colors
@@ -60,6 +61,8 @@ TRANSLATION_ROWS = 3
 REWIND_TOLERANCE = 0.5
 
 TRANSLATION_CHARS = 34
+
+ROMAJI_SCALE = 0.32
 
 
 class Overlay(QWidget):
@@ -120,6 +123,7 @@ class Overlay(QWidget):
         self._path_cache = OrderedDict()
         self._card_fonts = None
         self._card_rect = None
+        self._blurred_cover = None
         self._scratch = None
         self.windowing = windowing
         self.addon_manager = None
@@ -306,6 +310,7 @@ class Overlay(QWidget):
             self.flash = None
             self.upgrading = False
             self.cover_img = None
+            self._blurred_cover = None
             self.accent = [QColor(c) for c in effects.NEUTRAL_PALETTE]
             self._places.clear()
             self.playback.reset(np.position, np.playing, read_at, speed)
@@ -331,6 +336,8 @@ class Overlay(QWidget):
                 lines = [model.Line(0.0, ""), *list(lines)]
             analysis.compute_word_meta(lines)
             analysis.mark_chorus(lines)
+            if self.cfg.get("romaji", False):
+                romaji.fill_romaji(lines)
             if self.addon_manager is not None:
                 self.addon_manager.prepare_lyrics(lines)
             if self.track is not None:
@@ -357,6 +364,10 @@ class Overlay(QWidget):
         self._places.clear()
         self.force_paint = True
 
+    def ensure_romaji(self):
+        if self.cfg.get("romaji", False) and self.lines:
+            romaji.fill_romaji(self.lines)
+
     def on_cover(self, key, data):
         if key != self.track_key:
             return
@@ -364,6 +375,7 @@ class Overlay(QWidget):
         if img.isNull():
             return
         self.cover_img = img
+        self._blurred_cover = None
         pal = effects.palette_from_cover(img)
         if pal:
             self.accent = pal
@@ -478,8 +490,107 @@ class Overlay(QWidget):
     def show_translation(self, line):
         return self.cfg.get("translation", True) and bool(line.translation)
 
+    def show_romaji(self, line):
+        return self.cfg.get("romaji", False) and bool(line.romaji_spans)
+
+    def romaji_font(self):
+        return self.small_font(
+            float(self.cfg.get("romaji_scale", ROMAJI_SCALE)),
+            italic=bool(self.cfg.get("romaji_italic", False)),
+        )
+
+    def romaji_gap(self):
+        return float(self.cfg.get("romaji_gap", 1)) * self.cfg["scale"]
+
+    def translation_gap(self):
+        return float(self.cfg.get("translation_gap", 2)) * self.cfg["scale"]
+
+    def romaji_height(self, line):
+        if not self.show_romaji(line):
+            return 0.0
+        return QFontMetricsF(self.romaji_font()).height() * 1.05 + max(
+            0.0, self.romaji_gap()
+        )
+
+    def ruby_items(self, row, x0, font, rfont, line):
+        spans = line.romaji_spans
+        if not spans:
+            return []
+        fm = QFontMetricsF(font)
+        rfm = QFontMetricsF(rfont)
+        gap = max(2.0, 3.0 * self.cfg["scale"])
+        placed = []
+        prev_right = -math.inf
+        for word_i, (word, wx, _ww, cstart) in enumerate(row):
+            word_end = cstart + len(word)
+            for seg_start, seg_end, reading in spans:
+                if seg_end <= cstart or seg_start >= word_end:
+                    continue
+                ls = max(0, seg_start - cstart)
+                le = min(len(word), seg_end - cstart)
+                if le <= ls:
+                    continue
+                x_left = fm.horizontalAdvance(word[:ls])
+                x_right = fm.horizontalAdvance(word[:le])
+                cx = x0 + wx + (x_left + x_right) / 2
+                rw = rfm.horizontalAdvance(reading)
+                rx = max(cx - rw / 2, prev_right + gap)
+                prev_right = rx + rw
+                placed.append((reading, rx, rw, word_i, seg_start, seg_end))
+        return placed
+
+    def draw_row_ruby(self, p, row, x0, font, base_y, line, pos, style, timed):
+        if not self.show_romaji(line):
+            return
+        rfont = self.romaji_font()
+        items = self.ruby_items(row, x0, font, rfont, line)
+        if not items:
+            return
+        fm = QFontMetricsF(font)
+        rfm = QFontMetricsF(rfont)
+        ry = base_y + fm.descent() * 0.4 + self.romaji_gap() + rfm.ascent()
+        chars = line.chars or []
+        base_col = QColor(self.cfg.get("romaji_color", "#FFFFFF"))
+        base_alpha = round(255 * float(self.cfg.get("romaji_opacity", 0.8)))
+        r_shadow = 1.0 if self.cfg.get("romaji_shadow", True) else 0.0
+        for reading, rx, _rw, word_i, seg_start, _seg_end in items:
+            if style == "kinetic":
+                start = (
+                    chars[seg_start][0]
+                    if (timed and seg_start < len(chars))
+                    else line.time + word_i * 0.06
+                )
+                k = animation.clamp((pos - start) / 0.25)
+                if k <= 0:
+                    continue
+                alpha = int(base_alpha * animation.ease_out(k))
+            elif style == "karaoke" and timed and seg_start < len(chars):
+                alpha = (
+                    base_alpha
+                    if chars[seg_start][0] <= pos
+                    else int(base_alpha * 0.65)
+                )
+            else:
+                alpha = base_alpha
+            col = QColor(
+                base_col.red(), base_col.green(), base_col.blue(), alpha
+            )
+            self.draw_text_fx(
+                p,
+                reading,
+                rfont,
+                rx,
+                ry,
+                QBrush(col),
+                glow=0,
+                shadow=r_shadow,
+            )
+
     def translation_rows(self, line, maxw):
-        font = self.small_font(0.5)
+        font = self.small_font(
+            float(self.cfg.get("translation_scale", 0.5)),
+            italic=bool(self.cfg.get("translation_italic", True)),
+        )
         fm = QFontMetricsF(font)
         limit = max(maxw * 1.2, fm.averageCharWidth() * TRANSLATION_CHARS)
         rows, _, _ = self.wrap_text(line.translation, font, limit)
@@ -521,12 +632,25 @@ class Overlay(QWidget):
     def block_size(self, line, maxw):
         font = self.main_font()
         rows, lh, _ = self.wrap_text(line.text, font, maxw)
+        ruby_h = self.romaji_height(line)
         w = max(rw for _, rw in rows)
-        h = lh * len(rows) + (self.label_height() if line.singer else 0)
+        if ruby_h:
+            rfont = self.romaji_font()
+            for row, _ in rows:
+                items = self.ruby_items(row, 0.0, font, rfont, line)
+                if items:
+                    left = min(rx for _, rx, *_ in items)
+                    right = max(rx + rw for _, rx, rw, *_ in items)
+                    w = max(w, right - min(0.0, left))
+        h = (lh + ruby_h) * len(rows) + (
+            self.label_height() if line.singer else 0
+        )
         if self.show_translation(line):
             _, tfm, texts = self.translation_rows(line, maxw)
             w = max(w, *(tfm.horizontalAdvance(text) for text in texts))
-            h += tfm.height() * 1.1 * len(texts)
+            h += max(0.0, self.translation_gap()) + tfm.height() * 1.1 * len(
+                texts
+            )
         if line.adlib:
             w += (
                 QFontMetricsF(self.small_font(0.6)).horizontalAdvance(
@@ -938,8 +1062,9 @@ class Overlay(QWidget):
             and self.playing
             and (self.state == "ok" or since < 4.0)
         )
-        self.lyrics_gate = wanted or not toast_on
-        show = wanted or toast_on
+        card_on = self.card_visible() and not self.user_hidden
+        self.lyrics_gate = wanted or not (toast_on or card_on)
+        show = wanted or toast_on or card_on
         target = 1.0 if show else 0.0
         self.alpha += (target - self.alpha) * (
             1 - math.exp(-dt * (8 if show else 4))
@@ -1278,21 +1403,22 @@ class Overlay(QWidget):
         if hit is not None:
             self._halo_cache.move_to_end(key)
             return hit
-        k = 0.5
-        f2 = QFont(font)
-        f2.setPixelSize(max(4, round(font.pixelSize() * k)))
+        px_size = max(1, font.pixelSize())
+        k = 1.0 if px_size <= 28 else 0.5
         r2 = max(0.8, radius * k)
-        fm = QFontMetricsF(f2)
+        base_path = self.text_path(text, font)
+        fm = QFontMetricsF(font)
         pad = int(r2 * 3) + 2
-        width = int(fm.horizontalAdvance(text)) + 2 * pad + 4
-        height = int(fm.height()) + 2 * pad + 2
+        width = max(1, math.ceil(fm.horizontalAdvance(text) * k) + 2 * pad + 4)
+        height = max(1, math.ceil(fm.height() * k) + 2 * pad + 2)
         img = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
         img.fill(Qt.GlobalColor.transparent)
         qp = QPainter(img)
         qp.setRenderHint(QPainter.RenderHint.Antialiasing)
-        path = QPainterPath()
-        path.addText(QPointF(pad, pad + fm.ascent()), f2, text)
-        qp.fillPath(path, QColor(255, 255, 255))
+        qp.translate(pad, pad + fm.ascent() * k)
+        if k != 1.0:
+            qp.scale(k, k)
+        qp.fillPath(base_path, QColor(255, 255, 255))
         qp.end()
         a = (
             effects.image_rows(img)[:, : width * 4]
@@ -1312,14 +1438,25 @@ class Overlay(QWidget):
             width * 4,
             QImage.Format.Format_ARGB32_Premultiplied,
         ).copy()
-        entry = (q, pad / k, fm.ascent() / k, width / k, height / k)
+        entry = (q, pad / k, fm.ascent(), width / k, height / k)
         self._halo_cache[key] = entry
         if len(self._halo_cache) > 700:
             self._halo_cache.popitem(last=False)
         return entry
 
     def blit_halo(
-        self, p, text, font, x, base_y, color, radius, strength, alpha, dy=0.0
+        self,
+        p,
+        text,
+        font,
+        x,
+        base_y,
+        color,
+        radius,
+        strength,
+        alpha,
+        dy=0.0,
+        dx=0.0,
     ):
         if alpha <= 0.01 or not text.strip():
             return
@@ -1327,7 +1464,7 @@ class Overlay(QWidget):
         p.save()
         p.setOpacity(p.opacity() * animation.clamp(alpha))
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.drawImage(QRectF(x - pad, base_y - asc - pad + dy, w, h), img)
+        p.drawImage(QRectF(x - pad + dx, base_y - asc - pad + dy, w, h), img)
         p.restore()
 
     def draw_text_fx(
@@ -1335,37 +1472,55 @@ class Overlay(QWidget):
     ):
         if self.addon_manager is not None:
             brush, glow = self.addon_manager.text_style(brush, glow)
+        if path is None:
+            path = self.text_path(text, font).translated(x, base_y)
         px = min(font.pixelSize(), 110)
         white = self.cfg.get("color") == "white"
-        if shadow > 0:
-            self.blit_halo(
-                p,
-                text,
-                font,
-                x,
-                base_y,
-                QColor(0, 0, 0),
-                px * 0.32,
-                1.2,
-                0.32 * shadow,
-                px * 0.04,
-            )
-            self.blit_halo(
-                p,
-                text,
-                font,
-                x,
-                base_y,
-                QColor(0, 0, 0),
-                px * 0.09,
-                2.0,
-                0.7 * shadow,
-                px * 0.05,
-            )
-        if glow > 0:
+        shadow_on = shadow > 0 and self.cfg.get("shadow_enabled", True)
+        s_op = float(self.cfg.get("shadow_opacity", 0.7)) * shadow
+        if shadow_on and s_op > 0.01:
+            s_blur = float(self.cfg.get("shadow_blur", 0.6))
+            s_dx = float(self.cfg.get("shadow_offset_x", 0)) * self.cfg["scale"]
+            s_dy = float(self.cfg.get("shadow_offset_y", 1)) * self.cfg["scale"]
+            s_col = QColor(self.cfg.get("shadow_color", "#000000"))
+            if s_blur <= 0.05:
+                p.save()
+                p.setOpacity(p.opacity() * animation.clamp(s_op))
+                p.fillPath(path.translated(s_dx, s_dy), s_col)
+                p.restore()
+            else:
+                self.blit_halo(
+                    p,
+                    text,
+                    font,
+                    x,
+                    base_y,
+                    s_col,
+                    px * 0.24 * s_blur,
+                    1.1,
+                    0.30 * s_op,
+                    dy=s_dy,
+                    dx=s_dx,
+                )
+                self.blit_halo(
+                    p,
+                    text,
+                    font,
+                    x,
+                    base_y,
+                    s_col,
+                    px * 0.08 * s_blur,
+                    1.8,
+                    0.68 * s_op,
+                    dy=s_dy,
+                    dx=s_dx,
+                )
+        glow_on = glow > 0 and self.cfg.get("glow_enabled", True)
+        g_int = glow * float(self.cfg.get("glow_intensity", 0.8))
+        if glow_on and g_int > 0.01:
             gc = self.glow_color()
             self.blit_halo(
-                p, text, font, x, base_y, gc, px * 0.5, 1.7, 0.55 * glow
+                p, text, font, x, base_y, gc, px * 0.45, 1.5, 0.50 * g_int
             )
             self.blit_halo(
                 p,
@@ -1375,13 +1530,18 @@ class Overlay(QWidget):
                 base_y,
                 gc,
                 px * 0.14,
-                1.8,
-                min(1.0, (0.65 if white else 0.5) * glow),
+                1.7,
+                min(1.0, (0.60 if white else 0.45) * g_int),
             )
-        if path is None:
-            path = self.text_path(text, font).translated(x, base_y)
         if self.addon_manager is not None:
             self.addon_manager.render_text_effects(p, path)
+        if self.cfg.get("outline_enabled", False):
+            pen = QPen(
+                QColor(self.cfg.get("outline_color", "#000000")),
+                float(self.cfg.get("outline_width", 1.5)) * 2.0,
+            )
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.strokePath(path, pen)
         p.fillPath(path, brush)
 
     def text_path(self, text, font):
@@ -1412,15 +1572,18 @@ class Overlay(QWidget):
         font = self.main_font()
         rows, lh, ascent = self.wrap_text(line.text, font, pl.maxw)
         label_h = self.label_height() if line.singer else 0
+        ruby_h = self.romaji_height(line)
+        step_lh = lh + ruby_h
         trans_h = 0.0
+        tr_gap = self.translation_gap()
         if self.show_translation(line):
             _, tfm, texts = self.translation_rows(line, pl.maxw)
-            trans_h = tfm.height() * 1.1 * len(texts)
+            trans_h = max(0.0, tr_gap) + tfm.height() * 1.1 * len(texts)
         stack = self.stacked() and len(rows) > 1
         hero, scales = (
             self.row_scales(line, rows) if stack else (-1, [1.0] * len(rows))
         )
-        rows_h = lh * sum(scales)
+        rows_h = step_lh * sum(scales)
         h = rows_h + label_h + trans_h
         style = self.cfg["style"]
         align = pl.align
@@ -1448,7 +1611,7 @@ class Overlay(QWidget):
         last_row_end = (0.0, 0.0)
         if current and self.cfg.get("mode") == "typewriter":
             last_row_end = self.draw_typed(
-                p, line, rows, lh, ascent, font, align, pos, pl.chorus
+                p, line, rows, step_lh, ascent, font, align, pos, pl.chorus
             )
         else:
             timed = current and bool(line.chars)
@@ -1622,9 +1785,13 @@ class Overlay(QWidget):
                     lp.end()
                     p.drawImage(QPointF(left, top), layer, QRectF(used))
                 lit = []
+                if current:
+                    self.draw_row_ruby(
+                        p, row, x0, font, base_y, line, pos, style, timed
+                    )
                 p.restore()
                 last_row_end = ((x0 + roww) * rs, row_top + ascent * rs)
-                row_top += lh * rs
+                row_top += step_lh * rs
 
         if line.adlib and current:
             ad_t = line.adlib_time if line.adlib_time is not None else line.time
@@ -1657,18 +1824,24 @@ class Overlay(QWidget):
 
         if current and self.show_translation(line):
             tf, fm, texts = self.translation_rows(line, pl.maxw)
+            tr_col = QColor(self.cfg.get("translation_color", "#FFFFFF"))
+            tr_col.setAlpha(
+                round(255 * float(self.cfg.get("translation_opacity", 0.82)))
+            )
+            tr_shadow = 1.0 if self.cfg.get("translation_shadow", True) else 0.0
             for i, text in enumerate(texts):
                 tw = fm.horizontalAdvance(text)
                 tx = {"left": 0, "right": -tw}.get(align, -tw / 2)
-                ty = rows_h + fm.ascent() + 2 + i * fm.height() * 1.1
+                ty = rows_h + tr_gap + fm.ascent() + i * fm.height() * 1.1
                 self.draw_text_fx(
                     p,
                     text,
                     tf,
                     tx,
                     ty,
-                    QBrush(QColor(255, 255, 255, 205)),
+                    QBrush(tr_col),
                     glow=0,
+                    shadow=tr_shadow,
                 )
 
     def draw_typed(self, p, line, rows, lh, ascent, font, align, pos, chorus):
@@ -1695,6 +1868,34 @@ class Overlay(QWidget):
                 sub = word[:vis]
                 self.draw_text_fx(p, sub, font, x0 + wx, base_y, brush, glow)
                 cursor = (x0 + wx + fm.horizontalAdvance(sub), base_y)
+            if self.show_romaji(line):
+                rfont = self.romaji_font()
+                rfm = QFontMetricsF(rfont)
+                ry = (
+                    base_y
+                    + fm.descent() * 0.4
+                    + self.romaji_gap()
+                    + rfm.ascent()
+                )
+                r_col = QColor(self.cfg.get("romaji_color", "#FFFFFF"))
+                r_col.setAlpha(
+                    round(255 * float(self.cfg.get("romaji_opacity", 0.8)))
+                )
+                r_shadow = 1.0 if self.cfg.get("romaji_shadow", True) else 0.0
+                for reading, rx, _rw, _wi, seg_start, _se in self.ruby_items(
+                    row, x0, font, rfont, line
+                ):
+                    if seg_start < len(times) and times[seg_start] <= pos:
+                        self.draw_text_fx(
+                            p,
+                            reading,
+                            rfont,
+                            rx,
+                            ry,
+                            QBrush(r_col),
+                            glow=0,
+                            shadow=r_shadow,
+                        )
             last_row_end = (x0 + roww, base_y)
         typing = bool(times) and pos < times[-1] + 0.15
         if cursor and (typing or int(self.clock() * 2.4) % 2 == 0):
@@ -1761,25 +1962,45 @@ class Overlay(QWidget):
             p.drawEllipse(QPointF(pt["x"], pt["y"]), pt["size"], pt["size"])
         p.restore()
 
+    def card_duration(self):
+        return max(2.0, float(self.cfg.get("card_duration", CARD_TIME)))
+
     def card_visible(self):
-        return (
-            self.cfg.get("card", True)
-            and self.track is not None
-            and self.clock() - self.card_since < CARD_TIME
+        if self.track is None:
+            return False
+        if self.cfg.get("card_always", False):
+            return True
+        return self.cfg.get("card", True) and (
+            self.clock() - self.card_since < self.card_duration()
         )
+
+    def preview_card(self):
+        now = self.clock()
+        if self.track is None:
+            self.track = SimpleNamespace(
+                title="Kawaikutegomen (feat. capi)",
+                artist="HoneyWorks",
+                duration=248.0,
+            )
+            self.playback.reset(23.0, True, now)
+            self.playing = True
+        self.track_changed_at = now
+        self.card_since = now
+        self.poke()
 
     def card_fonts(self):
         s = self.cfg["scale"]
         if self._card_fonts is not None and self._card_fonts[0] == s:
             return self._card_fonts[1]
         title = QFont("Segoe UI Variable Display", 1)
-        title.setPixelSize(int(16 * s))
-        title.setWeight(QFont.Weight.Bold)
+        title.setPixelSize(max(11, round(16 * s)))
+        title.setWeight(QFont.Weight.DemiBold)
         artist = QFont("Segoe UI Variable Text", 1)
-        artist.setPixelSize(int(13 * s))
+        artist.setPixelSize(max(10, round(13 * s)))
+        artist.setWeight(QFont.Weight.Normal)
         badge = QFont("Segoe UI Variable Text", 1)
-        badge.setPixelSize(max(8, int(10 * s)))
-        badge.setWeight(QFont.Weight.Bold)
+        badge.setPixelSize(max(9, round(10.5 * s)))
+        badge.setWeight(QFont.Weight.DemiBold)
         self._card_fonts = (s, (title, artist, badge))
         return title, artist, badge
 
@@ -1820,25 +2041,261 @@ class Overlay(QWidget):
 
     def _compute_card_rect(self, title, artist, band):
         s = self.cfg["scale"]
-        tf, af, bf = self.card_fonts()
-        tw = min(QFontMetricsF(tf).horizontalAdvance(title), 260 * s)
-        aw = min(QFontMetricsF(af).horizontalAdvance(artist), 260 * s)
-        bw = QFontMetricsF(bf).horizontalAdvance(self.card_badge()) + 12 * s
-        w = 12 * s + 64 * s + 14 * s + max(tw, aw, bw) + 18 * s
-        h = 88 * s
-        width = self.width()
-        m = 18 * s
-        spots = [(m, m), (width - m - w, m), ((width - w) / 2, m)]
-        if band is not None and self.cfg.get("position") == "left":
-            spots = [(width - m - w, m), ((width - w) / 2, m), (m, m)]
-        for x, y in spots:
-            r = QRectF(x, y, w, h)
-            if any(r.intersects(z) for z in self.zones):
-                continue
-            if band is not None and r.intersects(band):
-                continue
-            return r
-        return QRectF(*spots[0], w, h)
+        w = min(350 * s, max(220 * s, self.width() - 40 * s))
+        h = 108 * s
+        x = (self.width() - w) / 2
+        return QRectF(x, 0.0, w, h)
+
+    def _island_state(self, rect, t):
+        s = self.cfg["scale"]
+        enter_dur = 0.42
+        exit_dur = 0.46
+        total_dur = self.card_duration()
+        always = bool(self.cfg.get("card_always", False))
+        pill_w = min(132 * s, rect.width())
+        pill_h = 26 * s
+        if t < enter_dur:
+            u = animation.clamp(t / enter_dur)
+            c = 0.72
+            morph = 1 + (c + 1) * (u - 1) ** 3 + c * (u - 1) ** 2
+            content = animation.ease_out(animation.clamp((t - 0.12) / 0.25))
+            opacity = animation.ease_out(animation.clamp(t / 0.12))
+        elif not always and t > total_dur - exit_dur:
+            left = animation.clamp((total_dur - t) / exit_dur)
+            morph = animation.ease_out(left)
+            content = animation.ease_out(animation.clamp((left - 0.42) / 0.40))
+            opacity = animation.ease_out(animation.clamp(left / 0.30))
+        else:
+            morph = 1.0
+            content = 1.0
+            opacity = 1.0
+        cur_w = max(pill_w * 0.85, animation.lerp(pill_w, rect.width(), morph))
+        cur_h = max(pill_h * 0.85, animation.lerp(pill_h, rect.height(), morph))
+        cur_x = rect.center().x() - cur_w / 2
+        radius = min(cur_h / 2, animation.lerp(13 * s, 22 * s, morph))
+        ear = min(14 * s, cur_h * 0.45) * animation.clamp(morph, 0.35, 1.0)
+        return (
+            QRectF(cur_x, 0.0, cur_w, cur_h),
+            radius,
+            ear,
+            opacity,
+            content,
+        )
+
+    @staticmethod
+    def _notch_path(r, radius, ear):
+        """MacBook-style top notch path with concave top-left/right ears."""
+        path = QPainterPath()
+        left, top, right, bottom = r.left(), r.top(), r.right(), r.bottom()
+        path.moveTo(left - ear, top)
+        path.quadTo(left, top, left, top + ear)
+        path.lineTo(left, bottom - radius)
+        path.quadTo(left, bottom, left + radius, bottom)
+        path.lineTo(right - radius, bottom)
+        path.quadTo(right, bottom, right, bottom - radius)
+        path.lineTo(right, top + ear)
+        path.quadTo(right, top, right + ear, top)
+        path.closeSubpath()
+        return path
+
+    @staticmethod
+    def _fmt_time(seconds):
+        total = max(0, int(seconds))
+        mins, secs = divmod(total, 60)
+        return f"{mins}:{secs:02d}"
+
+    def _draw_waveform(self, p, right_x, center_y, s):
+        bars = 5
+        bar_w = max(2.0, 2.6 * s)
+        gap = 3.2 * s
+        total_w = bars * bar_w + (bars - 1) * gap
+        start_x = right_x - total_w
+        now = self.clock()
+        pulse = self.beat_pulse() if self.playing else 0.0
+        base_heights = (0.35, 0.62, 0.95, 0.70, 0.42)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 232 if self.playing else 130))
+        for i, base in enumerate(base_heights):
+            if self.playing:
+                wave = 0.5 + 0.5 * math.sin(now * 7.2 + i * 1.15)
+                amp = animation.clamp(
+                    base * (0.48 + 0.42 * wave) + pulse * 0.25
+                )
+            else:
+                amp = base * 0.35
+            h = max(bar_w, 18.0 * s * amp)
+            p.drawRoundedRect(
+                QRectF(
+                    start_x + i * (bar_w + gap),
+                    center_y - h / 2,
+                    bar_w,
+                    h,
+                ),
+                bar_w / 2,
+                bar_w / 2,
+            )
+
+    def _draw_cover_art(self, p, cov, radius, s):
+        # Soft drop shadow under the sleeve so the artwork lifts off the card.
+        p.save()
+        p.setPen(Qt.PenStyle.NoPen)
+        for grow, alpha in ((4.0 * s, 32), (2.0 * s, 56)):
+            p.setBrush(QColor(0, 0, 0, alpha))
+            p.drawRoundedRect(
+                cov.adjusted(-grow * 0.5, grow * 0.4, grow * 0.5, grow * 0.9),
+                radius + grow * 0.4,
+                radius + grow * 0.4,
+            )
+        path = QPainterPath()
+        path.addRoundedRect(cov, radius, radius)
+        p.setClipPath(path)
+        if self.cover_img is not None and not self.cover_img.isNull():
+            iw = self.cover_img.width()
+            ih = self.cover_img.height()
+            side = min(iw, ih)
+            src = QRectF((iw - side) / 2, (ih - side) / 2, side, side)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.drawImage(cov, self.cover_img, src)
+        else:
+            # Minimal tinted sleeve with subtle concentric vinyl rings.
+            bg = QLinearGradient(cov.topLeft(), cov.bottomRight())
+            bg.setColorAt(
+                0, effects.mix(QColor(34, 34, 42), self.accent[0], 0.28)
+            )
+            bg.setColorAt(
+                1, effects.mix(QColor(18, 18, 24), self.accent[1], 0.16)
+            )
+            p.fillRect(cov, bg)
+            center = cov.center()
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for frac, alpha in ((0.40, 26), (0.31, 20), (0.22, 16)):
+                rad = cov.width() * frac
+                p.setPen(QPen(QColor(255, 255, 255, alpha), max(0.8, 0.9 * s)))
+                p.drawEllipse(center, rad, rad)
+            note_pen = QPen(QColor(255, 255, 255, 215), max(1.6, 2.0 * s))
+            note_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            note_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(note_pen)
+            stem_x = center.x() + 3.5 * s
+            p.drawLine(
+                QPointF(stem_x, center.y() - 9.5 * s),
+                QPointF(stem_x, center.y() + 6.5 * s),
+            )
+            p.drawLine(
+                QPointF(stem_x, center.y() - 9.5 * s),
+                QPointF(stem_x + 7.5 * s, center.y() - 6.0 * s),
+            )
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 225))
+            p.save()
+            p.translate(center.x() - 1.2 * s, center.y() + 7.0 * s)
+            p.rotate(-18)
+            p.drawEllipse(QPointF(0, 0), 5.6 * s, 4.1 * s)
+            p.restore()
+        p.restore()
+        # Hairline specular inner border around the artwork edge.
+        p.save()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 38), max(0.8, 1.0 * s)))
+        p.drawRoundedRect(cov.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        p.restore()
+
+    def _frosted_cover(self, radius):
+        if self.cover_img is None or self.cover_img.isNull():
+            return None
+        key = (self.cover_img.cacheKey(), int(radius))
+        if self._blurred_cover is not None and self._blurred_cover[0] == key:
+            return self._blurred_cover[1]
+        small = self.cover_img.scaled(
+            48,
+            48,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        cx = max(0, (small.width() - 48) // 2)
+        cy = max(0, (small.height() - 48) // 2)
+        small = small.copy(cx, cy, 48, 48).convertToFormat(
+            QImage.Format.Format_ARGB32_Premultiplied
+        )
+        sigma = float(radius) / 4.0
+        if sigma >= 0.4:
+            arr = (
+                effects.image_rows(small)[:, : 48 * 4]
+                .reshape(48, 48, 4)
+                .astype(np.float32)
+            )
+            blurred = np.empty_like(arr)
+            for ch in range(3):
+                blurred[..., ch] = np.clip(
+                    effects.gaussian_blur(arr[..., ch], sigma), 0, 255
+                )
+            blurred[..., 3] = 255.0
+            out = blurred.astype(np.uint8)
+            small = QImage(
+                out.tobytes(),
+                48,
+                48,
+                48 * 4,
+                QImage.Format.Format_ARGB32_Premultiplied,
+            ).copy()
+        self._blurred_cover = (key, small)
+        return small
+
+    def _draw_notch_backdrop(self, p, r, notch, s):
+        blur_on = bool(self.cfg.get("card_blur", True))
+        opacity = animation.clamp(float(self.cfg.get("card_opacity", 0.78)))
+        base_alpha = round(255 * opacity)
+        if not blur_on:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0, 0, 0, base_alpha))
+            p.drawPath(notch)
+            return
+        p.save()
+        p.setClipPath(notch)
+        p.fillRect(r, QColor(10, 10, 14, base_alpha))
+        radius = int(self.cfg.get("card_blur_radius", 18))
+        frosted = self._frosted_cover(radius)
+        if frosted is not None:
+            # Cover-fill blurred artwork so album tones bleed into the glass.
+            p.save()
+            p.setOpacity(p.opacity() * 0.58 * opacity)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            side = max(r.width() + 28 * s, r.height() + 12 * s)
+            target = QRectF(
+                r.center().x() - side / 2,
+                r.center().y() - side / 2,
+                side,
+                side,
+            )
+            p.drawImage(target, frosted)
+            p.restore()
+        else:
+            tint = QLinearGradient(r.topLeft(), r.bottomRight())
+            ac = self.accent[0]
+            tint.setColorAt(
+                0, QColor(ac.red(), ac.green(), ac.blue(), round(92 * opacity))
+            )
+            tint.setColorAt(
+                1, QColor(ac.red(), ac.green(), ac.blue(), round(26 * opacity))
+            )
+            p.fillRect(r, tint)
+        frost = animation.clamp(float(self.cfg.get("card_frost", 0.1)))
+        if frost > 0.005:
+            sheen = QLinearGradient(r.topLeft(), r.bottomLeft())
+            sheen.setColorAt(0, QColor(255, 255, 255, round(255 * frost)))
+            sheen.setColorAt(
+                0.55, QColor(255, 255, 255, round(255 * frost * 0.42))
+            )
+            sheen.setColorAt(
+                1, QColor(255, 255, 255, round(255 * frost * 0.18))
+            )
+            p.fillRect(r, sheen)
+        p.restore()
+        p.save()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 36), max(0.9, 1.0 * s)))
+        p.drawPath(notch)
+        p.restore()
 
     def draw_card(self, p):
         now = self.clock()
@@ -1847,115 +2304,144 @@ class Overlay(QWidget):
             return
         s = self.cfg["scale"]
         rect = self.card_rect()
-        tf, af, bf = self.card_fonts()
+        tf, af, _ = self.card_fonts()
         p.save()
         if self.card_visible():
             t = now - self.card_since
-            a = animation.ease_out(animation.clamp(t / 0.35)) * animation.clamp(
-                (CARD_TIME - t) / 0.5
+            r, card_radius, ear, card_alpha, content_alpha = self._island_state(
+                rect, t
             )
-            slide = (
-                (1 - animation.ease_out(animation.clamp(t / 0.35)))
-                * 30
-                * s
-                * (-1 if rect.center().x() < self.width() / 2 else 1)
-            )
-            p.setOpacity(self.alpha * a)
-            r = rect.translated(slide, 0)
-            g = QLinearGradient(r.topLeft(), r.bottomRight())
-            g.setColorAt(
-                0, effects.mix(QColor(14, 14, 20), self.accent[0], 0.22)
-            )
-            g.setColorAt(1, QColor(12, 12, 18))
-            p.setPen(
-                QPen(
-                    QColor(
-                        self.accent[0].red(),
-                        self.accent[0].green(),
-                        self.accent[0].blue(),
-                        110,
-                    ),
-                    1.2,
-                )
-            )
-            p.setBrush(QBrush(g))
-            p.drawRoundedRect(r, 14 * s, 14 * s)
-            cov = QRectF(r.left() + 12 * s, r.top() + 12 * s, 64 * s, 64 * s)
-            if self.cover_img is not None:
-                path = QPainterPath()
-                path.addRoundedRect(cov, 9 * s, 9 * s)
+            p.setOpacity(self.alpha * card_alpha)
+            notch = self._notch_path(r, card_radius, ear)
+            self._draw_notch_backdrop(p, r, notch, s)
+            if content_alpha > 0.01:
                 p.save()
-                p.setClipPath(path)
-                p.drawImage(cov, self.cover_img)
-                p.restore()
-            else:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(255, 255, 255, 25))
-                p.drawRoundedRect(cov, 9 * s, 9 * s)
-                p.setPen(QColor(255, 255, 255, 150))
+                p.setClipPath(notch)
+                p.setOpacity(p.opacity() * content_alpha)
+                cscale = animation.lerp(0.94, 1.0, content_alpha)
+                c = rect.center()
+                p.translate(c)
+                p.scale(cscale, cscale)
+                p.translate(-c)
+
+                pad_x = 18 * s
+                cov_size = 52 * s
+                cov = QRectF(
+                    rect.left() + pad_x,
+                    rect.top() + 14 * s,
+                    cov_size,
+                    cov_size,
+                )
+                self._draw_cover_art(p, cov, 11 * s, s)
+
+                wave_w = 24 * s
+                wave_right = rect.right() - pad_x
+                self._draw_waveform(p, wave_right, cov.center().y(), s)
+
+                tx = cov.right() + 13 * s
+                text_right = wave_right - wave_w - 10 * s
+                text_w = max(40.0, text_right - tx)
+                tr = self.track
+                title_text = tr.title if tr else ""
+                artist_text = tr.artist if tr else ""
+
+                fm = QFontMetricsF(tf)
+                title_y = cov.top() + 7 * s + fm.ascent()
+                title_grad = QLinearGradient(
+                    QPointF(tx, 0), QPointF(text_right, 0)
+                )
+                title_w = fm.horizontalAdvance(title_text)
+                if title_w > text_w:
+                    fade_start = max(0.0, (text_w - 28 * s) / text_w)
+                    title_grad.setColorAt(0.0, QColor(255, 255, 255, 245))
+                    title_grad.setColorAt(
+                        fade_start, QColor(255, 255, 255, 245)
+                    )
+                    title_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+                else:
+                    title_grad.setColorAt(0.0, QColor(255, 255, 255, 245))
+                    title_grad.setColorAt(1.0, QColor(255, 255, 255, 245))
+                p.save()
+                p.setClipRect(QRectF(tx, cov.top(), text_w, cov_size))
                 p.setFont(tf)
-                p.drawText(cov, Qt.AlignmentFlag.AlignCenter, "♪")
-            tx = cov.right() + 14 * s
-            tr = self.track
-            p.setFont(tf)
-            p.setPen(QColor(255, 255, 255, 240))
-            fm = QFontMetricsF(tf)
-            p.drawText(
-                QPointF(tx, r.top() + 14 * s + fm.ascent()),
-                fm.elidedText(
-                    tr.title if tr else "", Qt.TextElideMode.ElideRight, 260 * s
-                ),
-            )
-            p.setFont(af)
-            p.setPen(QColor(255, 255, 255, 170))
-            afm = QFontMetricsF(af)
-            p.drawText(
-                QPointF(tx, r.top() + 14 * s + fm.height() + afm.ascent()),
-                afm.elidedText(
-                    tr.artist if tr else "",
-                    Qt.TextElideMode.ElideRight,
-                    260 * s,
-                ),
-            )
-            badge = self.card_badge()
-            if badge:
-                bfm = QFontMetricsF(bf)
-                br = QRectF(
-                    tx,
-                    r.bottom() - 12 * s - bfm.height() - 4 * s,
-                    bfm.horizontalAdvance(badge) + 12 * s,
-                    bfm.height() + 4 * s,
+                p.setPen(QPen(QBrush(title_grad), 1.0))
+                p.drawText(QPointF(tx, title_y), title_text)
+                p.setFont(af)
+                p.setPen(QColor(152, 152, 157))
+                afm = QFontMetricsF(af)
+                artist_y = cov.top() + 10 * s + fm.height() + afm.ascent()
+                p.drawText(
+                    QPointF(tx, artist_y),
+                    afm.elidedText(
+                        artist_text, Qt.TextElideMode.ElideRight, text_w
+                    ),
                 )
-                col = (
-                    QColor(self.accent[0])
-                    if (self.state == "ok" and self.word_sync)
-                    else QColor(180, 180, 190)
+                p.restore()
+
+                duration = float(getattr(tr, "duration", 0) or 0)
+                pos = max(0.0, self.position())
+                if duration > 0:
+                    pos = min(pos, duration)
+                frac = animation.clamp(pos / duration) if duration > 0 else 0.0
+                prog_y = rect.bottom() - 20 * s
+                time_font = QFont(af)
+                time_font.setPixelSize(max(9, round(11.5 * s)))
+                time_font.setWeight(QFont.Weight.Medium)
+                tfm = QFontMetricsF(time_font)
+                elapsed_lbl = self._fmt_time(pos)
+                total_lbl = (
+                    self._fmt_time(duration) if duration > 0 else "--:--"
                 )
-                p.setPen(QPen(col, 1))
-                p.setBrush(QColor(col.red(), col.green(), col.blue(), 40))
-                p.drawRoundedRect(br, br.height() / 2, br.height() / 2)
-                p.setFont(bf)
-                p.setPen(col)
-                p.drawText(br, Qt.AlignmentFlag.AlignCenter, badge)
+                time_col = QColor(142, 142, 147)
+                p.setFont(time_font)
+                p.setPen(time_col)
+                left_lbl_x = rect.left() + pad_x
+                right_lbl_w = tfm.horizontalAdvance(total_lbl)
+                left_lbl_w = max(tfm.horizontalAdvance(elapsed_lbl), 28 * s)
+                text_base_y = prog_y + tfm.ascent() / 2 - 1 * s
+                p.drawText(QPointF(left_lbl_x, text_base_y), elapsed_lbl)
+                p.drawText(
+                    QPointF(rect.right() - pad_x - right_lbl_w, text_base_y),
+                    total_lbl,
+                )
+                bar_left = left_lbl_x + left_lbl_w + 10 * s
+                bar_right = (
+                    rect.right() - pad_x - max(right_lbl_w, 28 * s) - 10 * s
+                )
+                bar_w = max(30.0, bar_right - bar_left)
+                bar_h = max(4.0, 5.5 * s)
+                bar_rect = QRectF(bar_left, prog_y - bar_h / 2, bar_w, bar_h)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(56, 56, 58))
+                p.drawRoundedRect(bar_rect, bar_h / 2, bar_h / 2)
+                if frac > 0.005:
+                    fill_w = max(bar_h, bar_w * frac)
+                    p.setBrush(QColor(174, 174, 178))
+                    p.drawRoundedRect(
+                        QRectF(bar_left, prog_y - bar_h / 2, fill_w, bar_h),
+                        bar_h / 2,
+                        bar_h / 2,
+                    )
+                p.restore()
         if toast:
             p.setOpacity(1.0)
             fm = QFontMetricsF(af)
             tw = fm.horizontalAdvance(self.toast_text)
             r = QRectF(
-                rect.left(),
+                rect.center().x() - (tw + 26 * s) / 2,
                 rect.bottom() + 8 * s,
-                tw + 24 * s,
-                fm.height() + 12 * s,
+                tw + 26 * s,
+                fm.height() + 14 * s,
             )
             if rect.left() > self.width() / 2:
                 r.moveRight(rect.right())
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(12, 12, 18, 215))
+            p.setPen(QPen(QColor(255, 255, 255, 40), 1.0))
+            p.setBrush(QColor(18, 18, 24, 230))
             p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
             p.setFont(af)
-            p.setPen(QColor(255, 255, 255, 235))
+            p.setPen(QColor(255, 255, 255, 240))
             p.drawText(
-                QPointF(r.left() + 12 * s, r.top() + 6 * s + fm.ascent()),
+                QPointF(r.left() + 13 * s, r.top() + 7 * s + fm.ascent()),
                 self.toast_text,
             )
         p.restore()

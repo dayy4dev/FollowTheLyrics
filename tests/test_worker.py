@@ -206,3 +206,37 @@ def test_an_old_reading_is_not_kept_after_a_failure(media_worker, monkeypatch):
     )
     sent = poll_readings(media_worker, monkeypatch, [np, OSError("bus")])
     assert sent == [np, None]
+
+
+def test_worker_retranslates_cached_lyrics_when_target_lang_changes(
+    media_worker, monkeypatch
+):
+    calls = []
+
+    def fake_translate(lines, target="fr"):
+        calls.append(target)
+        for line in lines:
+            line.translation = f"[{target}] {line.text}"
+        return "ja"
+
+    monkeypatch.setattr(providers, "translate_lines", fake_translate)
+    np = _track("song")
+    cache.cache_save(
+        np.title,
+        np.artist,
+        np.duration,
+        [model.Line(1.0, "音を上げて", translation="[en] Turn it up")],
+        final=True,
+        tr_lang="en",
+    )
+
+    media_worker.translate = True
+    media_worker.translate_lang = "id"
+    media_worker._playing_key = np.key
+    media_worker._fetch(np)
+
+    assert calls == ["id"]
+    assert cache.cache_translation_lang(np.title, np.artist) == "id"
+    found, lines = cache.cache_load(np.title, np.artist, np.duration)
+    assert found
+    assert lines[0].translation == "[id] 音を上げて"

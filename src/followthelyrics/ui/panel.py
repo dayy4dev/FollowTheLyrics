@@ -26,6 +26,7 @@ from PyQt6.QtGui import QPixmap
 from PyQt6.QtGui import QRadialGradient
 from PyQt6.QtWidgets import QButtonGroup
 from PyQt6.QtWidgets import QColorDialog
+from PyQt6.QtWidgets import QComboBox
 from PyQt6.QtWidgets import QFrame
 from PyQt6.QtWidgets import QGraphicsDropShadowEffect
 from PyQt6.QtWidgets import QGraphicsOpacityEffect
@@ -157,39 +158,143 @@ class FontPreview(QWidget):
     def __init__(self, app, parent=None):
         super().__init__(parent)
         self.app = app
-        self.setFixedHeight(104)
+        self._light_bg = False
+        self.setFixedHeight(176)
+        self.theme_btn = QPushButton(i18n.tr("Fond clair"), self)
+        self.theme_btn.setProperty("role", "ghost")
+        self.theme_btn.setFixedHeight(28)
+        self.theme_btn.clicked.connect(self._toggle_bg)
+        self._apply_theme_btn_style()
+
+    def _apply_theme_btn_style(self):
+        role = "preview_light" if self._light_bg else "ghost"
+        self.theme_btn.setProperty("role", role)
+        st = self.theme_btn.style()
+        if st is not None:
+            st.unpolish(self.theme_btn)
+            st.polish(self.theme_btn)
+        hint = self.theme_btn.sizeHint()
+        self.theme_btn.setFixedSize(max(92, hint.width()), 34)
+        self.theme_btn.move(self.width() - self.theme_btn.width() - 16, 12)
+
+    def _toggle_bg(self):
+        self._light_bg = not self._light_bg
+        self.theme_btn.setText(
+            i18n.tr("Fond sombre") if self._light_bg else i18n.tr("Fond clair")
+        )
+        self._apply_theme_btn_style()
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        hint = self.theme_btn.sizeHint()
+        self.theme_btn.setFixedSize(max(92, hint.width()), 34)
+        self.theme_btn.move(self.width() - self.theme_btn.width() - 16, 12)
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        bg = QColor("#f4f4f6") if self._light_bg else QColor(widgets.WELL)
+        label_col = QColor("#44444a") if self._light_bg else QColor(widgets.DIM)
         p.setPen(QPen(QColor(widgets.CARD_BORDER), 1))
-        p.setBrush(QColor(widgets.WELL))
+        p.setBrush(bg)
         p.drawRoundedRect(r, 26, 26)
-        p.setPen(QColor(widgets.DIM))
+        p.setPen(label_col)
         p.setFont(widgets.ui_font(12))
         p.drawText(
-            r.adjusted(20, 12, 0, 0),
+            r.adjusted(20, 14, 0, 0),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
             i18n.tr("Aperçu"),
         )
         cfg = self.app.cfg
         o = self.app.overlay
+        sample_jp = "素敵な人に出会って"
+        sample_tr = "bertemu orang yang baik"
+        use_jp = bool(cfg.get("romaji", False)) or bool(
+            cfg.get("translation", False)
+        )
+        text = sample_jp if use_jp else i18n.tr("Les paroles prennent vie")
         f = QFont(cfg.get("font", "Segoe UI"))
         f.setPixelSize(34)
         f.setWeight(QFont.Weight.Black)
-        text = i18n.tr("Les paroles prennent vie")
         fm = QFontMetricsF(f)
         tw = fm.horizontalAdvance(text)
-        if tw > r.width() - 40:
-            f.setPixelSize(int(34 * (r.width() - 40) / tw))
+        if tw > r.width() - 48:
+            f.setPixelSize(max(18, int(34 * (r.width() - 48) / tw)))
             fm = QFontMetricsF(f)
             tw = fm.horizontalAdvance(text)
-        x = r.center().x() - tw / 2
-        y = r.center().y() + fm.ascent() / 2 - 2
-        o.draw_text_fx(
-            p, text, f, x, y, o.fill_brush(x, tw, False), o.base_glow()
+        spans = (
+            [
+                (0, 2, "suteki"),
+                (2, 3, "na"),
+                (3, 4, "hito"),
+                (4, 5, "ni"),
+                (5, 8, "deatte"),
+            ]
+            if cfg.get("romaji", False)
+            else None
         )
+        sample_line = SimpleNamespace(
+            time=0.0,
+            text=text,
+            chars=None,
+            romaji_spans=spans,
+            translation=sample_tr if cfg.get("translation", False) else "",
+        )
+        ruby_h = o.romaji_height(sample_line)
+        tr_gap = o.translation_gap() if cfg.get("translation", False) else 0.0
+        tr_h = 0.0
+        tf = afm = None
+        if cfg.get("translation", False):
+            tf = o.small_font(
+                float(cfg.get("translation_scale", 0.5)),
+                italic=bool(cfg.get("translation_italic", True)),
+            )
+            afm = QFontMetricsF(tf)
+            tr_h = afm.height()
+        total_h = (
+            fm.height() + ruby_h + (max(0.0, tr_gap) + tr_h if tr_h else 0.0)
+        )
+        x = r.center().x() - tw / 2
+        y = r.center().y() + 8 - total_h / 2 + fm.ascent()
+        saved_accent = o.accent
+        if all(c.hsvSaturationF() < 0.10 for c in saved_accent):
+            o.accent = [
+                QColor("#ff8060"),
+                QColor("#ff40a0"),
+                QColor("#40c0ff"),
+            ]
+        try:
+            o.draw_text_fx(
+                p, text, f, x, y, o.fill_brush(x, tw, False), o.base_glow()
+            )
+            if spans:
+                row = [(text, 0.0, tw, 0)]
+                o.draw_row_ruby(
+                    p, row, x, f, y, sample_line, 10.0, "simple", False
+                )
+            if tf is not None and afm is not None:
+                tr_w = afm.horizontalAdvance(sample_tr)
+                tr_x = r.center().x() - tr_w / 2
+                tr_y = y + fm.descent() + ruby_h + tr_gap + afm.ascent()
+                tr_col = QColor(cfg.get("translation_color", "#FFFFFF"))
+                tr_col.setAlpha(
+                    round(255 * float(cfg.get("translation_opacity", 0.82)))
+                )
+                tr_shadow = 1.0 if cfg.get("translation_shadow", True) else 0.0
+                o.draw_text_fx(
+                    p,
+                    sample_tr,
+                    tf,
+                    tr_x,
+                    tr_y,
+                    QBrush(tr_col),
+                    glow=0,
+                    shadow=tr_shadow,
+                )
+        finally:
+            o.accent = saved_accent
 
 
 class SettingRow(QWidget):
@@ -1541,6 +1646,235 @@ class Panel(QWidget):
         self.native_colors_card = colors
         self._inline_addon_widgets = []
         self._inline_addon_rows = []
+        self._fx_sliders: dict[
+            str, tuple[QSlider, QLabel, float, str, bool]
+        ] = {}
+        self._fx_colors: dict[str, QPushButton] = {}
+        self._fx_rows: dict[str, QWidget] = {}
+
+        fx = Card(i18n.tr("Effets du texte"))
+        self.opt["shadow_enabled"] = widgets.Toggle()
+        fx.add_row(
+            i18n.tr("Ombre du texte"),
+            self.opt["shadow_enabled"],
+            i18n.tr("Ajoute une ombre portée derrière les lettres."),
+        )
+        self._add_slider_row(
+            fx,
+            "shadow_opacity",
+            i18n.tr("Opacité de l'ombre"),
+            0,
+            100,
+            100.0,
+            "{:.0f} %",
+        )
+        self._add_slider_row(
+            fx,
+            "shadow_blur",
+            i18n.tr("Flou de l'ombre"),
+            0,
+            200,
+            100.0,
+            "{:.0f} %",
+            i18n.tr("0 % pour une ombre nette."),
+        )
+        self._add_slider_row(
+            fx,
+            "shadow_offset_x",
+            i18n.tr("Décalage horizontal"),
+            -16,
+            16,
+            1.0,
+            "{:+.0f} px",
+            is_int=True,
+        )
+        self._add_slider_row(
+            fx,
+            "shadow_offset_y",
+            i18n.tr("Décalage vertical"),
+            -16,
+            16,
+            1.0,
+            "{:+.0f} px",
+            is_int=True,
+        )
+        self._add_color_row(fx, "shadow_color", i18n.tr("Couleur de l'ombre"))
+        self.opt["glow_enabled"] = widgets.Toggle()
+        fx.add_row(
+            i18n.tr("Halo lumineux"),
+            self.opt["glow_enabled"],
+            i18n.tr("Lueur colorée autour des paroles principales."),
+        )
+        self._add_slider_row(
+            fx,
+            "glow_intensity",
+            i18n.tr("Intensité du halo"),
+            0,
+            200,
+            100.0,
+            "{:.0f} %",
+        )
+        self.opt["outline_enabled"] = widgets.Toggle()
+        fx.add_row(
+            i18n.tr("Contour du texte"),
+            self.opt["outline_enabled"],
+            i18n.tr("Bordure nette autour de chaque lettre."),
+        )
+        self._add_slider_row(
+            fx,
+            "outline_width",
+            i18n.tr("Épaisseur du contour"),
+            5,
+            40,
+            10.0,
+            "{:.1f} px",
+        )
+        self._add_color_row(fx, "outline_color", i18n.tr("Couleur du contour"))
+        reset_fx = button(i18n.tr("Réinitialiser l'apparence"), "ghost")
+        reset_fx.clicked.connect(self._reset_appearance)
+        fx.add_row(i18n.tr("Valeurs par défaut"), reset_fx)
+
+        romaji_card = Card(i18n.tr("Romaji (japonais)"))
+        self._add_slider_row(
+            romaji_card,
+            "romaji_scale",
+            i18n.tr("Taille du romaji"),
+            20,
+            60,
+            100.0,
+            "{:.0f} %",
+        )
+        self._add_slider_row(
+            romaji_card,
+            "romaji_gap",
+            i18n.tr("Écart vertical"),
+            -6,
+            16,
+            1.0,
+            "{:+.0f} px",
+            is_int=True,
+        )
+        self._add_slider_row(
+            romaji_card,
+            "romaji_opacity",
+            i18n.tr("Opacité du romaji"),
+            20,
+            100,
+            100.0,
+            "{:.0f} %",
+        )
+        self.opt["romaji_italic"] = widgets.Toggle()
+        romaji_card.add_row(
+            i18n.tr("Romaji en italique"), self.opt["romaji_italic"]
+        )
+        self.opt["romaji_shadow"] = widgets.Toggle()
+        romaji_card.add_row(
+            i18n.tr("Ombre du romaji"), self.opt["romaji_shadow"]
+        )
+        self._add_color_row(
+            romaji_card, "romaji_color", i18n.tr("Couleur du romaji")
+        )
+
+        tr_card = Card(i18n.tr("Traduction"))
+        self._add_slider_row(
+            tr_card,
+            "translation_scale",
+            i18n.tr("Taille de la traduction"),
+            30,
+            80,
+            100.0,
+            "{:.0f} %",
+        )
+        self._add_slider_row(
+            tr_card,
+            "translation_gap",
+            i18n.tr("Écart vertical"),
+            -4,
+            24,
+            1.0,
+            "{:+.0f} px",
+            is_int=True,
+        )
+        self._add_slider_row(
+            tr_card,
+            "translation_opacity",
+            i18n.tr("Opacité de la traduction"),
+            20,
+            100,
+            100.0,
+            "{:.0f} %",
+        )
+        self.opt["translation_italic"] = widgets.Toggle()
+        tr_card.add_row(
+            i18n.tr("Traduction en italique"), self.opt["translation_italic"]
+        )
+        self.opt["translation_shadow"] = widgets.Toggle()
+        tr_card.add_row(
+            i18n.tr("Ombre de la traduction"), self.opt["translation_shadow"]
+        )
+        self._add_color_row(
+            tr_card, "translation_color", i18n.tr("Couleur de la traduction")
+        )
+
+        card_fx = Card(i18n.tr("Pochette (Notch)"))
+        self.opt["card_blur"] = widgets.Toggle()
+        card_fx.add_row(
+            i18n.tr("Flou dépoli"),
+            self.opt["card_blur"],
+            i18n.tr(
+                "Ajoute un effet verre dépoli à partir des couleurs de la pochette."
+            ),
+        )
+        self._add_slider_row(
+            card_fx,
+            "card_blur_radius",
+            i18n.tr("Intensité du flou"),
+            0,
+            32,
+            1.0,
+            "{:.0f} px",
+            is_int=True,
+        )
+        self._add_slider_row(
+            card_fx,
+            "card_opacity",
+            i18n.tr("Opacité de la pochette"),
+            35,
+            100,
+            100.0,
+            "{:.0f} %",
+        )
+        self._add_slider_row(
+            card_fx,
+            "card_frost",
+            i18n.tr("Voile givré"),
+            0,
+            40,
+            100.0,
+            "{:.0f} %",
+        )
+        self.opt["card_always"] = widgets.Toggle()
+        card_fx.add_row(
+            i18n.tr("Toujours afficher"),
+            self.opt["card_always"],
+            i18n.tr("Garde le notch visible pendant toute la chanson."),
+        )
+        self._add_slider_row(
+            card_fx,
+            "card_duration",
+            i18n.tr("Durée d'affichage"),
+            20,
+            150,
+            10.0,
+            "{:.1f} s",
+        )
+        preview_card_btn = button(i18n.tr("Aperçu du notch"), "ghost")
+        preview_card_btn.clicked.connect(self.app.overlay.preview_card)
+        card_fx.add_row(
+            i18n.tr("Tester l'animation"),
+            preview_card_btn,
+            i18n.tr("Affiche le notch en haut de l'écran."),
+        )
 
         motion = Card(i18n.tr("Animation"))
         self.style_picker = widgets.Segmented(translated(settings.STYLES))
@@ -1598,7 +1932,16 @@ class Panel(QWidget):
         self.ui_slots.register("style.colors", colors)
         self.ui_slots.register("style.animation", motion)
         self.ui_slots.register("style.font", fonts)
-        return [self.preview, colors, motion, fonts]
+        return [
+            self.preview,
+            colors,
+            fx,
+            romaji_card,
+            tr_card,
+            card_fx,
+            motion,
+            fonts,
+        ]
 
     def build_music(self):
         src = Card(
@@ -1680,6 +2023,26 @@ class Panel(QWidget):
             i18n.tr(
                 "Sous la ligne, pour les chansons qui ne sont pas en français."
             ),
+        )
+        self.translation_lang = QComboBox()
+        self.translation_lang.setMinimumWidth(190)
+        for code, label in settings.TRANSLATION_TARGETS.items():
+            self.translation_lang.addItem(i18n.tr(label), code)
+        self.translation_lang.currentIndexChanged.connect(
+            self._on_translation_lang
+        )
+        self.translation_lang_row = lyr.add_row(
+            i18n.tr("Langue de traduction"),
+            self.translation_lang,
+            i18n.tr(
+                "Choisissez la langue cible pour la traduction des paroles."
+            ),
+        )
+        self.opt["romaji"] = widgets.Toggle()
+        lyr.add_row(
+            i18n.tr("Romaji (japonais)"),
+            self.opt["romaji"],
+            i18n.tr("Sous la ligne, pour les chansons en japonais."),
         )
         self.opt["liriqo"] = widgets.Toggle()
         lyr.add_row(
@@ -2194,6 +2557,68 @@ class Panel(QWidget):
         if key == "glass":
             self.update()
 
+    def _add_slider_row(
+        self,
+        card,
+        key,
+        label,
+        minimum,
+        maximum,
+        scale,
+        fmt,
+        hint=None,
+        is_int=False,
+    ):
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(minimum, maximum)
+        slider.setFixedWidth(180)
+        value_lbl = QLabel()
+        value_lbl.setProperty("role", "value")
+        value_lbl.setFixedWidth(64)
+        value_lbl.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+
+        def on_change(raw):
+            val = int(raw) if is_int else raw / scale
+            shown = val * 100.0 if (not is_int and "%" in fmt) else val
+            value_lbl.setText(fmt.format(shown))
+            self.set(key, val)
+
+        slider.valueChanged.connect(on_change)
+        row = card.add_row(label, hbox(slider, value_lbl, stretch=False), hint)
+        self._fx_sliders[key] = (slider, value_lbl, scale, fmt, is_int)
+        self._fx_rows[key] = row
+
+    def _add_color_row(self, card, key, label, hint=None):
+        btn = button("", "ghost")
+        btn.setMinimumWidth(116)
+        btn.clicked.connect(lambda _=False, k=key: self._pick_color(k))
+        row = card.add_row(label, btn, hint)
+        self._fx_colors[key] = btn
+        self._fx_rows[key] = row
+
+    def _pick_color(self, key):
+        current = QColor(self.app.cfg.get(key, settings.DEFAULTS[key]))
+        chosen = QColorDialog.getColor(
+            current,
+            self,
+            i18n.tr("Choisir une couleur"),
+            QColorDialog.ColorDialogOption.DontUseNativeDialog,
+        )
+        if chosen.isValid():
+            self.set(key, chosen.name().upper())
+
+    def _reset_appearance(self):
+        for key in settings.APPEARANCE_KEYS:
+            self.app.set_cfg(key, settings.DEFAULTS[key])
+        self.sync_from_cfg()
+
+    def _on_translation_lang(self, index):
+        code = self.translation_lang.itemData(index)
+        if code:
+            self.set("translation_lang", code)
+
     def sync_from_cfg(self):
         cfg = self.app.cfg
         self._building = True
@@ -2202,6 +2627,13 @@ class Panel(QWidget):
             self.quick_mode.set_value(cfg["mode"])
             self.position.set_value(cfg["position"])
             self.lyrics_source.set_value(cfg.get("lyrics_source", "auto"))
+            tr_lang = cfg.get("translation_lang", "auto")
+            idx = self.translation_lang.findData(tr_lang)
+            if idx >= 0:
+                self.translation_lang.setCurrentIndex(idx)
+            tr_on = bool(cfg.get("translation", False))
+            self.translation_lang.setEnabled(tr_on)
+            self.translation_lang_row.setEnabled(tr_on)
             column = cfg["mode"] in ("classic", "typewriter")
             self.position.setEnabled(column)
             self.position_row.setEnabled(column)
@@ -2250,6 +2682,46 @@ class Panel(QWidget):
                 self.screen_pick.set_value(self.screen_key())
             for k, t in self.opt.items():
                 t.setChecked(bool(cfg.get(k, True)))
+            for key, (
+                slider,
+                value_lbl,
+                scale,
+                fmt,
+                is_int,
+            ) in self._fx_sliders.items():
+                val = cfg.get(key, settings.DEFAULTS[key])
+                raw = int(val) if is_int else round(float(val) * scale)
+                slider.blockSignals(True)
+                slider.setValue(raw)
+                slider.blockSignals(False)
+                shown = (
+                    int(val)
+                    if is_int
+                    else (float(val) * 100.0 if "%" in fmt else float(val))
+                )
+                value_lbl.setText(fmt.format(shown))
+            for key, btn in self._fx_colors.items():
+                hx = str(cfg.get(key, settings.DEFAULTS[key])).upper()
+                btn.setText(f"●  {hx}")
+                btn.setStyleSheet(f"color: {hx};")
+            group_enabled = {
+                "shadow_opacity": bool(cfg.get("shadow_enabled", True)),
+                "shadow_blur": bool(cfg.get("shadow_enabled", True)),
+                "shadow_offset_x": bool(cfg.get("shadow_enabled", True)),
+                "shadow_offset_y": bool(cfg.get("shadow_enabled", True)),
+                "shadow_color": bool(cfg.get("shadow_enabled", True)),
+                "glow_intensity": bool(cfg.get("glow_enabled", True)),
+                "outline_width": bool(cfg.get("outline_enabled", False)),
+                "outline_color": bool(cfg.get("outline_enabled", False)),
+                "card_blur_radius": bool(cfg.get("card_blur", True)),
+                "card_frost": bool(cfg.get("card_blur", True)),
+                "card_duration": not bool(cfg.get("card_always", False)),
+            }
+            for key, enabled in group_enabled.items():
+                row = self._fx_rows.get(key)
+                if row is not None:
+                    row.setEnabled(enabled)
+            self.preview.update()
             self.demo.setChecked(self.app.demo)
             self.autostart.setChecked(self.app.startup.enabled())
             self.modern_ui.setChecked(bool(cfg.get("modern_ui", False)))
@@ -2335,11 +2807,12 @@ class Panel(QWidget):
         if o.state == "ok":
             self.lyric.setText(txt or "♪  …")
             line = o.lines[o.cur["idx"]] if (o.cur and o.lines) else None
-            self.lyric_tr.setText(
-                line.translation
-                if (line and line.translation and o.cfg.get("translation"))
-                else ""
-            )
+            sub: list[str] = []
+            if line and line.romaji and o.cfg.get("romaji"):
+                sub.append(line.romaji)
+            if line and line.translation and o.cfg.get("translation"):
+                sub.append(line.translation)
+            self.lyric_tr.setText("\n".join(sub))
         elif o.state == "loading":
             self.lyric.setText(i18n.tr("Recherche des paroles…"))
             self.lyric_tr.setText("")
@@ -2539,6 +3012,22 @@ class Panel(QWidget):
                 color: #66666b;
                 border-color: {edge};
             }}
+            QPushButton[role="preview_light"] {{
+                background: rgba(0,0,0,0.06);
+                color: #202026;
+                border: 1px solid rgba(0,0,0,0.22);
+                padding: 8px 18px;
+                min-height: 18px;
+                border-radius: 17px;
+                font: 500 13px {ft};
+            }}
+            QPushButton[role="preview_light"]:hover {{
+                background: rgba(0,0,0,0.12);
+                border-color: rgba(0,0,0,0.34);
+            }}
+            QPushButton[role="preview_light"]:pressed {{
+                background: rgba(0,0,0,0.18);
+            }}
             QPushButton[role="round"] {{
                 background: transparent;
                 color: {text};
@@ -2587,7 +3076,7 @@ class Panel(QWidget):
                 border: 1px solid {line};
                 border-radius: 24px;
             }}
-            QLineEdit {{
+            QLineEdit, QComboBox {{
                 background: rgba(0,0,0,0.24);
                 color: {text};
                 border: 1px solid {edge};
@@ -2598,8 +3087,23 @@ class Panel(QWidget):
                 selection-background-color: {a};
                 selection-color: {ink};
             }}
-            QLineEdit:focus {{
+            QLineEdit:focus, QComboBox:focus {{
                 border-color: rgba(255,255,255,0.5);
+            }}
+            QComboBox::drop-down {{
+                border: none;
+                width: 24px;
+            }}
+            QComboBox QAbstractItemView {{
+                background: {widgets.SOLID_CARD};
+                color: {text};
+                border: 1px solid {edge};
+                selection-background-color: {a};
+                selection-color: {ink};
+                outline: 0;
+            }}
+            QComboBox:disabled {{
+                color: {dim};
             }}
             QListWidget {{
                 background: rgba(0,0,0,0.24);

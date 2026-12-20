@@ -41,11 +41,13 @@ class MediaWorker(QThread):
         sites_other=False,
         upgrade=False,
         translate=True,
+        translate_lang="auto",
     ):
         super().__init__()
         self.upgrade = bool(upgrade)
         self.lyrics_source = "auto"
         self.translate = bool(translate)
+        self.translate_lang = translate_lang
         self._reload = False
         self._asked: set = set()
         self._upgrade_lock = threading.Lock()
@@ -180,13 +182,26 @@ class MediaWorker(QThread):
         if found:
             self._cache[np.key] = lines
             self.lyrics.emit(np.key, lines)
-            if (
-                lines
-                and np.key not in self._asked
-                and not any(line.translation for line in lines)
-            ):
+            target = self._target_lang()
+            cached_lang = cache.cache_translation_lang(np.title, np.artist)
+            needs_translate = self.translate and (
+                not any(line.translation for line in lines or [])
+                or cached_lang != target
+            )
+            if lines and np.key not in self._asked and needs_translate:
+                if cached_lang != target:
+                    for line in lines:
+                        line.translation = ""
                 self._asked.add(np.key)
-                self._translate(lines)
+                if self._translate(lines):
+                    cache.cache_save(
+                        np.title,
+                        np.artist,
+                        np.duration,
+                        lines,
+                        final=cache.cache_is_final(np.title, np.artist),
+                        tr_lang=target,
+                    )
             self.translated.emit(np.key)
             if not cache.cache_is_final(np.title, np.artist):
                 self._queue_upgrade(np, lines)
@@ -228,6 +243,9 @@ class MediaWorker(QThread):
                 np.duration,
                 lines,
                 final=providers.has_words(lines),
+                tr_lang=(
+                    self._target_lang() if (self.translate and lines) else ""
+                ),
             )
         self._queue_upgrade(np, lines)
 
@@ -297,21 +315,37 @@ class MediaWorker(QThread):
             return
         self._cache[np.key] = better
         self.lyrics.emit(np.key, better)
-        self._translate(better)
+        translated_ok = self._translate(better)
         self.translated.emit(np.key)
-        cache.cache_save(np.title, np.artist, np.duration, better, final=True)
+        cache.cache_save(
+            np.title,
+            np.artist,
+            np.duration,
+            better,
+            final=True,
+            tr_lang=(
+                self._target_lang()
+                if (self.translate and translated_ok)
+                else ""
+            ),
+        )
 
     def _sleep(self, seconds):
         until = time.monotonic() + seconds
         while not self._stop and time.monotonic() < until:
             time.sleep(0.2)
 
+    def _target_lang(self) -> str:
+        if self.translate_lang and self.translate_lang != "auto":
+            return self.translate_lang
+        return i18n.translate_target()
+
     def _translate(self, lines) -> bool:
         if not self.translate or not lines:
             return True
         try:
             return (
-                providers.translate_lines(lines, i18n.translate_target())
+                providers.translate_lines(lines, self._target_lang())
                 is not None
             )
         except Exception:
