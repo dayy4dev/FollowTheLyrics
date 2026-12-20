@@ -1,6 +1,7 @@
 import itertools
 import json
 import random
+import types
 
 import numpy as np
 import pytest
@@ -295,3 +296,28 @@ def test_block_size_only_adds_ruby_height_for_rows_with_romaji(make_overlay):
     assert ruby_rows < len(rows)
     _, total_h = o.block_size(line, 140)
     assert total_h == pytest.approx(lh * len(rows) + ruby_h * ruby_rows)
+
+
+def test_dirty_region_expands_for_long_rotated_adlib(make_overlay):
+    o = make_overlay(mode="edit", scale=0.7)
+    o.track = types.SimpleNamespace(title="t", artist="a", duration=100.0)
+    o.playing = True
+    o.state = "ok"
+    o.alpha = 1.0
+    plain = model.Line(0.0, "時が止まるまで")
+    with_adlib = model.Line(
+        0.0, "時が止まるまで", adlib="I want you, I need your love, you and me"
+    )
+    o.lines = [plain]
+    o.times = [0.0]
+    pl = o.place_line(plain, [])
+    o.cur = {"idx": 0, "place": pl, "since": -10.0}
+    o.tick(0.016)
+    plain_box = o.last_region.boundingRect()
+
+    o.lines = [with_adlib]
+    o.tick(0.016)
+    adlib_box = o.last_region.boundingRect()
+
+    assert adlib_box.top() < plain_box.top()
+    assert adlib_box.right() > plain_box.right()

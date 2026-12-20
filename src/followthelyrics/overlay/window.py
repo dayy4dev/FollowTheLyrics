@@ -1084,11 +1084,31 @@ class Overlay(QWidget):
         region = QRegion()
         if self.alpha > 0.003:
             pad = int(120 * self.cfg["scale"])
+            adlib_extra_x = 0
+            adlib_extra_y = 0
+            for e in self.visible_entries():
+                idx = e.get("idx")
+                if idx is not None and 0 <= idx < len(self.lines):
+                    adlib = self.lines[idx].adlib
+                    if adlib:
+                        ad_w = QFontMetricsF(
+                            self.small_font(0.6)
+                        ).horizontalAdvance(f"({adlib})")
+                        # Account for the -6 deg upward rotation and glow pad.
+                        adlib_extra_x = max(
+                            adlib_extra_x, int(ad_w * 0.35) + 48
+                        )
+                        adlib_extra_y = max(
+                            adlib_extra_y, int(ad_w * 0.18) + 48
+                        )
             if self.column_mode():
                 b = self.column_band()
                 region = QRegion(
                     b.toAlignedRect().adjusted(
-                        -pad, -int(b.height()), pad, int(b.height())
+                        -pad,
+                        -int(b.height()) - adlib_extra_y,
+                        pad + adlib_extra_x,
+                        int(b.height()),
                     )
                 )
             else:
@@ -1097,7 +1117,12 @@ class Overlay(QWidget):
                         QRegion(
                             e["place"]
                             .rect.toAlignedRect()
-                            .adjusted(-pad, -pad, pad, pad)
+                            .adjusted(
+                                -pad,
+                                -pad - adlib_extra_y,
+                                pad + adlib_extra_x,
+                                pad,
+                            )
                         )
                     )
             card = self.card_rect()
