@@ -997,10 +997,12 @@ class Overlay(QWidget):
     def is_animating(self, now, pos):
         if self.exiting or self.particles or self.flash:
             return True
-        if (
-            now < self.toast_until
-            or now < self.zones_until
-            or self.card_visible()
+        if now < self.toast_until or now < self.zones_until:
+            return True
+        if self.card_visible() and (
+            self.playing
+            or now - self.card_since < 0.5
+            or not self.cfg.get("card_always", False)
         ):
             return True
         if self.beat_pulse() > 0.01:
