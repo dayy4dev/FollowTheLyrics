@@ -1,8 +1,11 @@
+import logging
 import re
 from collections.abc import Sequence
 from typing import Any
 
 from followthelyrics.lyrics import model
+
+logger = logging.getLogger(__name__)
 
 _KANA = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
 _JAPANESE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]")
@@ -22,6 +25,7 @@ _JP_PUNCT = str.maketrans(
 _tagger: Any = None
 _tagger_tried = False
 _converter: Any = None
+_converter_tried = False
 
 
 def _get_tagger() -> Any:
@@ -31,18 +35,29 @@ def _get_tagger() -> Any:
         try:
             import fugashi  # noqa: PLC0415
 
-            _tagger = fugashi.Tagger()
-        except (ImportError, RuntimeError):
+            try:
+                import unidic_lite  # noqa: PLC0415
+
+                _tagger = fugashi.Tagger(f'-d "{unidic_lite.DICDIR}"')
+            except Exception:  # noqa: BLE001
+                _tagger = fugashi.Tagger()
+        except Exception:
+            logger.warning("fugashi initialization failed", exc_info=True)
             _tagger = None
     return _tagger
 
 
 def _get_converter() -> Any:
-    global _converter
-    if _converter is None:
-        import pykakasi  # noqa: PLC0415
+    global _converter, _converter_tried
+    if not _converter_tried:
+        _converter_tried = True
+        try:
+            import pykakasi  # noqa: PLC0415
 
-        _converter = pykakasi.kakasi()
+            _converter = pykakasi.kakasi()
+        except Exception:
+            logger.warning("pykakasi fallback unavailable", exc_info=True)
+            _converter = None
     return _converter
 
 
@@ -135,9 +150,12 @@ def _fugashi_tokens(text: str) -> list[tuple[int, int, str, str]]:
 
 
 def _kakasi_spans(text: str) -> list[tuple[int, int, str]]:
+    converter = _get_converter()
+    if converter is None:
+        return []
     spans: list[tuple[int, int, str]] = []
     pos = 0
-    for item in _get_converter().convert(text):
+    for item in converter.convert(text):
         orig = item.get("orig") or ""
         if not orig:
             continue
@@ -195,9 +213,12 @@ def to_romaji(text: str) -> str:
             if (reading or surface).strip()
         ]
     else:
+        converter = _get_converter()
+        if converter is None:
+            return ""
         parts = [
             (item.get("hepburn") or item.get("orig") or "").strip()
-            for item in _get_converter().convert(text)
+            for item in converter.convert(text)
             if (item.get("hepburn") or item.get("orig") or "").strip()
         ]
     if not parts:

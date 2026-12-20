@@ -220,6 +220,8 @@ def main():
         os.path.join(HERE, "src"),
         "--collect-submodules",
         "followthelyrics",
+        "--hidden-import",
+        "unidic_lite",
         "--collect-data",
         "unidic_lite",
         "--add-data",
